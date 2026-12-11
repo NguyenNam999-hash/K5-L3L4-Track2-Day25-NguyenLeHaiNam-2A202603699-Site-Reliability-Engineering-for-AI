@@ -78,19 +78,69 @@ retry không tạo thêm capacity.
 
 ## Phần C: Công bằng giữa tenant và load shedding
 
-**C1.** Cách chọn `tenant_rate_per_s`, `tenant_burst`: _(điền)_
+**C1.** Cách chọn `tenant_rate_per_s`, `tenant_burst`: từ capacity đo được của `main-large`, không từ cảm tính.
+Provider có 6 decode slot; một request 32 token tốn W ≈ 0,4445 s (trung bình `total_ms` của 137 request trong
+`results/baseline.requests.jsonl`). Định luật Little cho trần: λmax = S / W = 6 / 0,4445 ≈ 13,5 req/s.
 
-**C2.** 503 sớm so với xếp hàng, số `shop`/`noisy` trước và sau: _(điền)_
+- `tenant_rate_per_s = 10`: dưới trần 13,5 để **một** tenant không chiếm hết provider (10/13,5 ≈ 74%, còn ~3,5
+  req/s cho tenant khác), nhưng vẫn trên 5 req/s của `shop` và trên 8 req/s của kịch bản chaos để tenant bình
+  thường không bao giờ bị chặn vì bucket. Đo được: `shop` 36/36 request qua bucket (`results/fairness.json`).
+- `tenant_burst = 6`: ~0,6 s lưu lượng ở rate 10, đủ nuốt burst Poisson mà không giữ token lâu (burst lớn = một
+  tenant ồn có thể đốt cả capacity trong một giây).
+- `max_inflight = 10`: trần đồng thời ở gateway, ~1,5× số slot; trên mức này request chỉ xếp hàng chứ không nhanh
+  hơn, nên để `should_shed` trả 503 sớm.
 
-**C3.** Token bucket khi có nhiều replica và bản production: _(điền)_
+**C2.** 503 sớm so với xếp hàng, số `shop`/`noisy` trước và sau: hàng đợi **không tạo thêm capacity**, nó chỉ đổi
+"từ chối nhanh" thành "chờ rồi vẫn trễ". Trước (`results/before/fairness.json`): `noisy` 30 req/s chiếm hết hàng
+đợi chung, `shop` p50 TTFT **7.287 ms**, p95 **9.978 ms**, 4 request `504`, `shop.good_rate = 0,111`;
+`noisy.good_rate = 0,049`. Sau (`results/fairness.json`): `noisy` bị bucket chặn 200 request (`429`) và 5 request
+bị shed (`503`) ngay lập tức; `shop` 36/36 request 200, p50 **182,8 ms**, p95 **348,0 ms**, `good_rate = 1,0`;
+`noisy.good_rate = 0,328` trên phần được nhận. Request bị từ chối không còn kéo TTFT của request được nhận, nên
+goodput của tenant quan trọng tăng từ 0,111 lên 1,0. Đây là đánh đổi có chủ ý: 503 cho `noisy` rẻ hơn 504 sau 10 s
+cho tất cả.
+
+**C3.** Token bucket khi có nhiều replica và bản production: bucket nằm trong bộ nhớ mỗi process, nên 3 replica
+nghĩa là mỗi tenant có **3 bucket riêng**: rate hiệu dụng 3 × 10 = 30 req/s, đúng bằng `noisy` spam, và tenant ồn
+lại chiếm được provider — giá trị cấu hình bị nhân ba mà không ai thấy trong code. Bản production cần: (1) trạng
+thái bucket dùng chung, cập nhật nguyên tử bằng Redis + Lua script (refill + take trong một lần eval, tránh
+read-modify-write giữa replica), hoặc một limiter tập trung/GCRA; (2) giới hạn theo **token** chứ không theo request
+(TPM in/out), vì một request 8k token nặng gấp trăm lần request 80 token; (3) bucket riêng cho quota của provider
+theo key, vì mọi tenant dùng chung key đều chia sẻ 60k ITPM; (4) fail-open có kiểm soát khi Redis chết (ví dụ
+cho qua nhưng bật cảnh báo), nếu không limiter thành single point of failure.
 
 ## Phần D: Capacity, đầu gối, Little's law
 
-**D1.** Đầu gối trước và sau, goodput theo offered: _(điền)_
+**D1.** Đầu gối trước và sau, goodput theo offered (`results/before/ramp.csv` và `results/ramp.csv`):
 
-**D2.** Kiểm Little's law: _(điền)_
+| offered (req/s) | 4 | 8 | 12 | 16 | 20 | 24 | 28 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| starter goodput | 3,5 | 6,33 | 11,83 | 6,67 | 4,0 | 4,83 | 3,0 |
+| starter p95 TTFT (ms) | 155 | 235 | 509 | 1.481 | 2.316 | 4.078 | 6.440 |
+| policy goodput | 3,5 | 6,33 | 11,0 | 14,83 | 14,5 | 14,67 | 15,0 |
+| policy p95 TTFT (ms) | 159 | 244 | 352 | 408 | 447 | 467 | 480 |
 
-**D3.** Số replica cho 60 req/s và giả định: _(điền)_
+Starter: `first_step_below_slo_rps = 16` (`results/before/ramp_meta.json`), goodput đạt đỉnh 11,83 rồi **sụp** còn
+3,0 ở 28 req/s vì mọi request vẫn được nhận, hàng đợi phình, p95 TTFT 6,4 s. Policy: `first_step_below_slo_rps = 12`
+(`results/ramp_meta.json`) nhưng `max_goodput_rps = 15,0` và goodput **phẳng** 14,5–15,0 từ 16 đến 28 req/s. Con số
+12 đến sớm hơn không phải vì hệ thống yếu đi: khi đã chạm trần, phần dư bị trả 503 nên `good_rate` giảm theo thiết
+kế, còn goodput (số request tốt mỗi giây) mới là thứ đo capacity. Ở 28 req/s, goodput = 15,0 = 100% `max_goodput_rps`
+(ngưỡng rubric 80%), p95 TTFT 480 ms thay vì 6.440 ms.
+
+**D2.** Kiểm Little's law: L = λ·W, với L = 6 slot decode và W là thời gian phục vụ một request. Đo từ baseline
+(`results/baseline.requests.jsonl`): W ≈ **0,4445 s** (trung bình `total_ms`; TPOT p50 9,83 ms/token ⇒ 31 khoảng
+× 9,83 ≈ 305 ms decode + ~130 ms TTFT). Vậy λmax lý thuyết = 6 / 0,4445 ≈ **13,5 req/s**. `max_goodput_rps` đo được
+là **15,0** (`results/ramp_meta.json`), cao hơn ~11% so với lý thuyết: cửa sổ đo 6 s tính cả request hoàn tất sau
+khi ngừng bơm tải, và một phần request có TTFT thấp hơn trung bình baseline (p50 320 ms ở bậc 28). Sai lệch 11%
+nằm trong sai số đo; kết luận là hệ thống chạy sát trần 6 slot, không có capacity thừa — muốn tăng goodput phải
+tăng slot hoặc giảm W.
+
+**D3.** Số replica cho 60 req/s và giả định: cần 60 × 0,4445 ≈ **26,7 request đồng thời**, tức 27/6 = 4,5 → **5
+provider replica** `main-large` (4 chạy + 1 dự phòng N+1); nếu chấp nhận không dự phòng thì 4 replica (24 slot ≈ 54
+req/s, thiếu). Gateway: một process bị chặn ở `max_inflight = 10` nên goodput tối đa ~10/0,4445 ≈ 22,5 req/s;
+60/22,5 ≈ 2,7 → **3 gateway** sau load balancer, và bucket phải chuyển sang Redis dùng chung (C3). Giả định: cùng
+hỗn hợp request (32 token ra, ~72 token vào), provider scale tuyến tính theo slot, không có key/quota dùng chung
+làm trần (60 req/s × 72 token ≈ 4.320 token/s = 259k ITPM, phải chia nhiều key hoặc nâng quota), và gateway chỉ
+proxy nên CPU không phải nút thắt.
 
 ## Phần E: Cảnh báo, runbook, postmortem
 

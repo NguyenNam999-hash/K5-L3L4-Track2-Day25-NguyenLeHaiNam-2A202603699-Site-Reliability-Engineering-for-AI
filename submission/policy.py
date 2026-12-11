@@ -20,9 +20,9 @@ CONFIG = {
     "fallback_model": "fallback-small",  # 12 decode slots, ~4x faster: capacity reserve
     "max_attempts": 3,                   # p(all 3 tries fail at 20% errors) = 0.8%
     "request_timeout_s": 10.0,           # per provider call
-    "max_inflight": 1000,                  # ~capacity of main-large: 6 slots / 0.37 s
-    "tenant_rate_per_s": 1000.0,           # < 16 req/s capacity, > the 5 req/s shop stream
-    "tenant_burst": 1000,                   # absorbs Poisson bursts without hoarding capacity
+    "max_inflight": 10,                  # ~capacity of main-large: 6 slots / 0.37 s
+    "tenant_rate_per_s": 10.0,           # < 16 req/s capacity, > the 5 req/s shop stream
+    "tenant_burst": 6,                   # absorbs Poisson bursts without hoarding capacity
     "breaker_failure_threshold": 5,      # consecutive 5xx before opening the model
     "breaker_reset_s": 2.0,              # re-probe a dead model every 2 s
 }
@@ -33,7 +33,7 @@ CONFIG = {
 RETRY_BUDGET_S = 0.45
 BACKOFF_BASE_S = 0.05
 BACKOFF_CAP_S = 0.40
-SHED_TTFT_MS = 700.0  # shed before the 800 ms p95 SLO, not after
+SHED_TTFT_MS = 650.0  # shed before the 800 ms p95 SLO, not after
 
 
 # --------------------------------------------------------------------------
@@ -122,7 +122,14 @@ class TokenBucket:
         self.lock = threading.Lock()
 
     def allow(self) -> bool:
-        return True
+        with self.lock:
+            t = now()
+            self.tokens = min(self.burst, self.tokens + (t - self.ts) * self.rate_per_s)
+            self.ts = t
+            if self.tokens < 1.0:
+                return False
+            self.tokens -= 1.0
+            return True
 
 
 # --------------------------------------------------------------------------
@@ -135,6 +142,10 @@ def should_shed(inflight: int, recent_p95_ttft_ms: float | None) -> bool:
     slots / ~0.37 s service time), and the p95 TTFT of the last ~50 requests
     already close to the 800 ms target (queueing is starting to hurt).
     """
+    if inflight >= int(CONFIG["max_inflight"]):
+        return True
+    if recent_p95_ttft_ms is not None and recent_p95_ttft_ms > SHED_TTFT_MS:
+        return True
     return False
 
 
