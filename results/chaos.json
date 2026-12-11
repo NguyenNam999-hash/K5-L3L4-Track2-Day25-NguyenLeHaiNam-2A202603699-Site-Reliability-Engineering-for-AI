@@ -9,13 +9,13 @@
       "success_rate": 1.0,
       "good_rate": 1.0,
       "ttft_ms": {
-        "p50": 142.4,
-        "p95": 324.0,
-        "p99": 385.6
+        "p50": 144.1,
+        "p95": 266.5,
+        "p99": 382.0
       },
       "tpot_ms": {
-        "p50": 9.82,
-        "p95": 10.06
+        "p50": 9.83,
+        "p95": 10.07
       },
       "status_codes": {
         "200": 69
@@ -31,13 +31,13 @@
       "success_rate": 1.0,
       "good_rate": 1.0,
       "ttft_ms": {
-        "p50": 54.6,
-        "p95": 226.3,
-        "p99": 325.2
+        "p50": 54.7,
+        "p95": 240.0,
+        "p99": 328.1
       },
       "tpot_ms": {
-        "p50": 5.06,
-        "p95": 5.41
+        "p50": 5.09,
+        "p95": 5.27
       },
       "status_codes": {
         "200": 69
@@ -53,31 +53,32 @@
       "success_rate": 0.8765,
       "good_rate": 0.8025,
       "ttft_ms": {
-        "p50": 130.4,
-        "p95": 1061.1,
-        "p99": 1895.3
+        "p50": 130.9,
+        "p95": 1015.5,
+        "p99": 1908.7
       },
       "tpot_ms": {
-        "p50": 9.86,
-        "p95": 10.22
+        "p50": 9.85,
+        "p95": 10.16
       },
       "status_codes": {
         "200": 71,
-        "429": 10
+        "429": 6,
+        "503": 4
       },
-      "fallback_share": 0.0704,
-      "mean_attempts": 1.605,
-      "provider_calls": 130,
-      "amplification": 1.605,
+      "fallback_share": 0.0423,
+      "mean_attempts": 1.432,
+      "provider_calls": 116,
+      "amplification": 1.432,
       "description": "provider ITPM cut to 15k per key (429 + retry-after)"
     }
   },
   "meta": {
     "scenario": "chaos",
     "seed": 25,
-    "policy_sha256": "94e9f3c0b0dcc770323d2e4da9f7aa6b6fede728e9bf300be3d86bc58eabc258",
+    "policy_sha256": "1aff0e4a4adc263c7acda779e3410fd0b8640e32757ac943d5d294d076c4932c",
     "python": "3.14.7",
     "machine": "arm64",
-    "finished_at": "2026-12-11T15:13:30+0700"
+    "finished_at": "2026-12-11T15:35:49+0700"
   }
 }
