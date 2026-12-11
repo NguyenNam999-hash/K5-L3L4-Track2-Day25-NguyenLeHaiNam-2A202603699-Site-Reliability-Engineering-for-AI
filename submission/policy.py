@@ -21,8 +21,8 @@ CONFIG = {
     "max_attempts": 3,                   # p(all 3 tries fail at 20% errors) = 0.8%
     "request_timeout_s": 10.0,           # per provider call
     "max_inflight": 10,                  # ~capacity of main-large: 6 slots / 0.37 s
-    "tenant_rate_per_s": 10.0,           # < 16 req/s capacity, > the 5 req/s shop stream
-    "tenant_burst": 6,                   # absorbs Poisson bursts without hoarding capacity
+    "tenant_rate_per_s": 10.0,           # < measured 13.5 req/s capacity, > the 8 req/s chaos stream
+    "tenant_burst": 9,                   # ~1 s of rate; > 10 would flood max_inflight at t=0
     "breaker_failure_threshold": 5,      # consecutive 5xx before opening the model
     "breaker_reset_s": 2.0,              # re-probe a dead model every 2 s
 }
