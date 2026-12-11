@@ -6,11 +6,29 @@ Mọi số liệu dẫn kèm đường dẫn tệp trong `results/`.
 
 ## Phần A: SLI, SLO và baseline
 
-**A1.** SLI đã chọn và lý do tách TTFT/TPOT: _(điền)_
+**A1.** SLI đã chọn và lý do tách TTFT/TPOT: hai SLI riêng, đo trên cùng một cửa sổ 30 ngày.
 
-**A2.** p95 TTFT tự tính và so với `results/baseline.json`: _(điền)_
+- **Availability** = tỉ lệ request được trả 200 trên tổng request (`success_rate` trong
+  `results/baseline.json`). Lỗi 5xx của provider, breaker mở, shed, tenant bị chặn đều là request hỏng.
+- **Latency** = tỉ lệ request 200 có TTFT ≤ 800 ms (`good_rate` trong `results/baseline.json`). Đây là SLI
+  người dùng cảm nhận: toàn bộ thời gian xếp hàng ở gateway, retry, backoff và chờ slot decode đều tính vào TTFT.
 
-**A3.** Error budget 30 ngày (phút, số request lỗi ở 300 req/phút): _(điền)_
+Không gộp TTFT với TPOT thành một "latency" vì hai số đo hai cơ chế khác nhau và có hai cách sửa khác nhau.
+TTFT quyết định "câu trả lời bắt đầu chảy sau bao lâu", bị chi phối bởi hàng đợi, retry và admission; TPOT quyết
+định tổng thời gian đọc, gần như chỉ phụ thuộc model và tải decode. Ở baseline, TTFT p95 = 237,4 ms trong khi TPOT
+p50 = 9,78 ms/token (~0,3 s cho 32 token): TTFT nhạy với tải đến, TPOT thì không. Nếu lấy một số trung bình, một
+retry 0,4 s sẽ "giấu" vào latency mà không cho biết người dùng chờ ở khâu nào.
+
+**A2.** p95 TTFT tự tính và so với `results/baseline.json`: đọc 137 dòng trong
+`results/baseline.requests.jsonl`, lấy các dòng `status == 200`, sắp xếp `ttft_ms` rồi lấy phần tử thứ
+`int(0.95 * n)` = 130 (nearest-rank, đúng hàm `pct()` của `vlab/gateway.py`). Kết quả: p50 = 128,9 ms,
+**p95 = 237,4 ms**, p99 = 315,1 ms. Khớp chính xác `results/baseline.json` (`ttft_ms.p95 = 237.4`) vì cùng một
+định nghĩa percentile: không nội suy tuyến tính như numpy, nên nếu tính bằng `numpy.percentile` sẽ lệch vài ms.
+
+**A3.** Error budget 30 ngày (phút, số request lỗi ở 300 req/phút): SLO 99% trong 30 ngày ⇒ budget = 1% × 30 ×
+24 × 60 = **432 phút**. Ở 300 request/phút: 300 × 43.200 phút = 12.960.000 request, 1% = **129.600 request lỗi**
+(hoặc 300 × 432 = 129.600). Budget là "số dư" để đốt: sự cố `fast_burn` trong `results/alerts.json` đốt 3,5%
+budget trong 1 giờ, tức ~15 phút budget.
 
 ## Phần B: Resilience dưới chaos
 
