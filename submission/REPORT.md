@@ -32,16 +32,49 @@ budget trong 1 giờ, tức ~15 phút budget.
 
 ## Phần B: Resilience dưới chaos
 
-**B1.** Bảng trước/sau theo từng hook:
+**B1.** Bảng trước/sau theo từng hook (mỗi dòng là một lần chạy `lab.py chaos`, cùng seed 25):
 
-| Thay đổi | errors: success / p95 / amp | outage: success / p95 / amp | ratelimit: success / p95 / amp |
+| Thay đổi | errors: success / p95 TTFT / amp | outage: success / p95 TTFT / amp | ratelimit: success / p95 TTFT / amp |
 |---|---|---|---|
-| starter (`results/before/chaos.json`) | _(điền)_ | _(điền)_ | _(điền)_ |
-| _(điền)_ | _(điền)_ | _(điền)_ | _(điền)_ |
+| starter (`results/before/chaos.json`) | 0,768 / 159,5 ms / 1,0 | 0,000 / — / 1,0 | 0,852 / 274,1 ms / 1,0 |
+| + `is_retryable` + jitter, `max_attempts=3` (`results/b-retry/chaos.json`) | 1,000 / 284,2 ms / 1,29 | 0,000 / — / **3,0** | 0,877 / 614,2 ms / 1,259 |
+| + `CircuitBreaker` 5 lỗi liên tiếp / 2 s (`results/b-breaker/chaos.json`) | 1,000 / 279,3 ms / 1,29 | 0,000 / — / 0,304 | 0,864 / 1.011,9 ms / 1,173 |
+| + `fallback-small` (`results/chaos.json`) | **1,000** / 324,0 ms / **1,29** | **1,000** / 226,3 ms / **1,304** | 0,877 / 1.061,1 ms / 1,605 |
 
-**B2.** Status được retry và lý do: _(điền)_
+Đọc bảng: retry một mình đã cứu `errors` (0,768 → 1,000) nhưng ở `outage` nó **nhân tải lên 3 lần** (207
+provider call cho 69 request, `amplification 3,0`) mà success vẫn 0 vì cả 3 lần đều đánh vào model đã chết.
+Breaker cắt đúng chỗ đó: `outage` còn 21 call (`amp 0,304`) vì sau 5 lỗi liên tiếp nó mở và trả lỗi ngay, nhưng
+không có model dự phòng nên success vẫn 0. Thêm `fallback-small` mới đổi được success: 69/69 request sang model
+12 slot và vẫn xong trong 226,3 ms (`fallback_share 1,0`, `amp 1,304` ≤ 1,6). Ở `errors`, 20% lỗi rơi vào một
+request 3 lần chỉ với xác suất 0,8% nên success 1,000 với `amp 1,29`.
 
-**B3.** Đánh đổi `retry-after` với TTFT ở `ratelimit`: _(điền)_
+**B2.** Status được retry và lý do: retry **429, 500, 502, 503, 504**, không retry **400, 401, 403, 404**.
+
+- 429 là "hết quota tạm thời": provider nói khi nào có lại bằng `retry-after`, nên retry có ích.
+- 500/502/503/504 là lỗi hạ tầng/provider tạm thời; lần gọi sau có thể rơi vào slot decode khác.
+- 400 (request sai), 404 (sai model/đường dẫn) là lỗi xác định: gửi lại đúng byte đó thì mãi mãi vẫn 400, chỉ tốn
+  thêm một call và đốt quota chung của key.
+- 401/403 là lỗi xác thực: retry không sửa được credential, còn làm tăng số lần sai key — nhà cung cấp thật có thể
+  khoá key hoặc bắn cảnh báo bảo mật. Lỗi này phải sửa cấu hình, không phải thử lại.
+- Lưu ý production: `POST /chat` không idempotent về mặt tính tiền, nên retry cần idempotency key để không bị tính
+  hai lần; trong lab, lần gọi lỗi không sinh token nên retry an toàn.
+
+**B3.** Đánh đổi `retry-after` với TTFT ở `ratelimit`: `retry-after` luôn là 1 s và TTFT được đo từ lúc gateway
+nhận request, nên chờ đúng 1 s là tự bắn TTFT ra ngoài SLO 800 ms. Tôi đo ba lựa chọn, cùng policy B, chỉ khác
+cách xử lý 429 (`success` / p95 TTFT / good_rate):
+
+| Cách xử lý 429 | success | p95 TTFT | good_rate | Nguồn |
+|---|---:|---:|---:|---|
+| Chờ đúng `retry-after` (trần 5 s) | 0,938 | 2.179,3 ms | 0,815 | `results/b3-honor-retry-after/chaos.json` |
+| Chờ tối đa `RETRY_BUDGET_S = 0,45 s` (đã chọn) | 0,877 | 1.061,1 ms | 0,803 | `results/chaos.json` |
+| Không retry 429 | 0,852 | **234,2 ms** | **0,852** | `results/b3-no-retry-429/chaos.json` |
+
+Chờ đủ `retry-after` mua thêm 6,1 điểm success (0,877 → 0,938) nhưng đẩy p95 TTFT lên 2,2 s: cứu availability
+bằng cách hy sinh hoàn toàn latency. Không retry 429 giữ TTFT 234 ms nhưng mất 2,5 điểm success. Tôi chọn mức
+giữa: vẫn retry 429, nhưng trần chờ 0,45 s đủ để bucket 15k ITPM (250 token/s, ~72 token/request ⇒ cần ~0,3 s)
+nạp lại một request, nên nhiều lần retry vẫn thành công mà mỗi lần chờ không một mình đốt hết budget 800 ms.
+Cái giá là `ratelimit` vẫn không đạt SLO latency; đó là giới hạn quota, phải xử lý ở tầng tenant (phần C) chứ
+retry không tạo thêm capacity.
 
 ## Phần C: Công bằng giữa tenant và load shedding
 
